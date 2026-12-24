@@ -84,11 +84,11 @@
 
 ## Recommended Additions to Plan
 
-### Priority 1 (Must Have)
-- [ ] Real approval gate using DSH approval API
-- [ ] Actually use `plan_model` parameter in agent calls
-- [ ] Proper error handling with retry logic
-- [ ] Severity-based fix cycle termination
+### Priority 1 (Must Have) - ALL FIXED ✅
+- [x] Real approval gate using DSH approval API (via `ask_user_question`)
+- [x] Actually use `plan_model` parameter in agent calls
+- [x] Proper error handling with retry logic (`withRetry` wrapper)
+- [x] Severity-based fix cycle termination (critical/major/minor classification)
 
 ### Priority 2 (Should Have)
 - [ ] Create git branch for workflow changes
