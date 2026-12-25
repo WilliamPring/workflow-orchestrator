@@ -72,7 +72,7 @@ function calculateSeverityScore(findings) {
   }, 0);
 }
 
-registerTool("workflow-3model", {
+registerTool("workflow-orchestrator", {
   description: "3-model development workflow: plan (Turbo Fusion), implement (Qwen3-Coder), review (Turbo Fusion), fix (Qwen3-Coder). Handles approval gates, diff review, and iterative fixes.",
   parameters: {
     type: "object",

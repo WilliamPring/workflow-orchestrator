@@ -55,14 +55,14 @@ The plugin's value is in the workflow orchestration logic, not specific model ch
 ### Entry Point
 ```
 src/index.js
-  - registerTool("workflow-3model", ...)
+  - registerTool("workflow-orchestrator", ...)
   - read plugin settings for default models
 ```
 
 ### Tool Definition
 ```json
 {
-  "name": "workflow-3model",
+  "name": "workflow-orchestrator",
   "parameters": {
     "task": "string (required)",
     "plan_model": "string (optional, overrides default)",

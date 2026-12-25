@@ -4,4 +4,4 @@
 export { registerTool } from "@dsh/plugin-api";
 
 // Register the workflow tool
-import "./tools/workflow-3model.js";
+import "./tools/workflow-orchestrator.js";
