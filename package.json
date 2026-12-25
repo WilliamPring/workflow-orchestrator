@@ -1,0 +1,12 @@
+{
+  "name": "@william/workflow-orchestrator",
+  "version": "1.0.0",
+  "description": "workflow-orchestrator's development workflow plugin",
+  "main": "src/index.js",
+  "dsh": {
+    "bundle": {
+      "manifest": "src/index.js",
+      "patch": []
+    }
+  }
+}
