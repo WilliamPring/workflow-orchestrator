@@ -1,87 +1,148 @@
-Dev Workflow Orchestrator — Architecture Upgrade
+# Dev Workflow Orchestrator — Architecture Upgrade (v2)
 
-We are extending an existing DSH plugin called Dev Workflow Orchestrator.
+Primary constraint: **token usage**, both in the DSH conversation and in every subagent.
+Secondary constraint: one model loaded at a time (llama.cpp `--models-max 1`, RX 9070 XT, 16 GB VRAM), so every model switch costs a reload and drops the prompt cache.
 
-Existing functionality
+## Where the repo actually is
 
-The plugin currently supports:
+There are two implementations. Do not design a third.
 
-Plan
-Implement
-Review
-Fix
-Verify
+| | Committed, wired in | Untracked, not wired in |
+|---|---|---|
+| Files | `src/tools/workflow-orchestrator.js` | `src/workflow.js`, `src/run-state.js`, `src/findings.js`, `src/prompts.js`, `test/` (15 passing) |
+| State | in memory only | `.workflow/runs/<id>/state.json`, resumable by `run_id` |
+| Prompts | pastes the whole plan into each prompt | passes file paths, replies capped at 80–150 words |
+| Return value | full plan, implementation and review text | small JSON summary |
+| Bugs | `subagent` is never imported; `impl` is out of scope at `return`; "approval" asks a model instead of the user | — |
 
-It supports configurable models:
+`src/cli.js` and `src/config.js` do not exist. Ignore any instruction that says to preserve them.
 
-plan_model
-implement_model
+Most of the original goals are already met by the untracked code:
+- Persistent state: `state.json`.
+- Resuming from a new conversation: `run_id`.
+- Recovering an interrupted run: finished tasks are skipped.
+- Handoffs: `notes/T<n>.md`.
 
-Previous changes introduced:
+"Features" map onto the existing `tasks.json`.
 
-src/cli.js
-src/config.js
-src/index.js
-src/tools/workflow-orchestrator.js
+## Design rules
 
-These changes must be inspected and preserved.
+1. **Code before tokens.** Anything deterministic is done in JS, never by a model: running tests, git checkpoints, handoff and status summaries, dependency ordering.
+2. **Group work by model, not by feature.** Run every implement step for the ready features, then every review step. Alternating models per feature thrashes VRAM and the KV cache.
+3. **Pay once for repo knowledge.** Planner exploration is cached in `.workflow/repo-profile.md` and reused by later runs.
+4. **Plan features just in time.** The first pass lists features with one-line scopes. A feature's detailed tasks are written only when it starts, so the plan never goes stale and no tokens are spent planning work that gets cut.
+5. **Review incrementally.** The first review covers the feature's diff. Re-reviews after a fix cover only the files the fix touched, plus checking the listed finding ids.
+6. **Keep the DSH conversation tiny.** One tool with an `action` parameter and a short schema, since tool descriptions cost tokens every turn. Every return stays under about 300 tokens.
+7. **Measure, don't guess.** Record token usage when it is available; never estimate it with a model.
 
-Runtime environment
-DSH Web / DeepSeek Harness
-OpenAI-compatible model API
-llama.cpp server at 127.0.0.1:8080
-Multiple models configured through models.ini
---models-max 1
-AMD Radeon RX 9070 XT
-DSH conversations are currently created manually.
-New architectural objective
+## Module structure (additive)
 
-Extend the existing plugin with feature-based workflow orchestration and persistent session continuity.
+```
+src/index.js                  registers ONE tool and wires it to runWorkflow (replaces the old tool body)
+src/tools/workflow-orchestrator.js  thin adapter: DSH params -> runWorkflow(params, host)
+src/workflow.js               phase engine (exists); gains the feature loop
+src/run-state.js              exists; gains features[], checkpoints[], usage[]
+src/features.js               NEW: dependency graph, ready-set, status transitions (pure JS)
+src/handoff.js                NEW: renders handoff.md and status replies from state (no LLM)
+src/checkpoint.js             NEW: git work branch, per-feature commits, WIP safety commits
+src/runner.js                 NEW: runs test/build commands directly; calls a model only on failure
+src/usage.js                  NEW: token telemetry (host usage field, else llama.cpp /metrics or /slots)
+src/config.js                 NEW: defaults < .workflow/config.json < tool params; model names match models.ini
+```
 
-The plugin must support:
+## Data model
 
-Breaking large development requests into independent features.
-Tracking feature status and dependencies.
-Persistent workflow state across DSH conversations.
-Automatic handoff generation.
-Workflow resumption from a new conversation.
-Model routing for each workflow phase.
-Context monitoring where reliable telemetry is available.
-Recovery from interrupted workflows.
-Git checkpoints with configurable approval.
-Critical architectural requirements
-Do not assume DSH exposes a conversation creation API.
-Do not attempt to manipulate DSH browser sessions.
-Do not confuse workflow sessions with DSH conversations.
-Do not assume llama.cpp inference sessions are persistent across model switches.
-Support one active model at a time.
-Preserve existing plugin functionality and backward compatibility.
-Make the repository the source of truth.
-Never lose uncommitted changes during recovery.
-First task: Architecture assessment ONLY
+```jsonc
+// state.json (extends the current schema; old runs load with features = [one feature holding the existing tasks])
+{
+  "id": "...", "phase": "plan|awaiting_approval|implement|review|verify|done",
+  "base_commit": "sha", "work_branch": "workflow/<id>",
+  "models": { "plan": "...", "implement": "...", "review": "...", "verify": null },
+  "features": [{
+    "id": "F1", "title": "...", "scope": "one line", "depends_on": [],
+    "status": "pending|planned|implementing|reviewing|done|blocked",
+    "tasks": [{ "id": "F1.T1", "title": "...", "status": "pending|in_progress|done" }],
+    "checkpoint": "sha|null", "fix_cycles": 0, "findings": { "counts": {}, "file": "..." }
+  }],
+  "usage": [{ "phase": "implement", "feature": "F1", "model": "...", "prompt_tokens": 0, "completion_tokens": 0, "source": "host|llama-metrics|none" }],
+  "budget": { "run_tokens": null, "per_call_tokens": null },
+  "history": []
+}
+```
 
-Do not modify files yet.
+`handoff.md` is regenerated by code after every state change. It holds the goal, the feature table, the current step, the last error and the exact call to resume. It is around 40 lines and can be pasted into a new DSH conversation.
 
-Inspect the existing repository, including:
+## Tool actions
 
-Current file structure.
-Existing workflow orchestration.
-Configuration system.
-State persistence implementation.
-Model invocation mechanism.
-Existing tests.
-Plugin tool registration.
+| action | model calls | returns |
+|---|---|---|
+| `start` (task) | planner (feature list + repo profile if missing) | feature list, `awaiting_approval` |
+| `approve` / `feedback` (run_id) | none / planner | next step |
+| `continue` (run_id) | per the phase engine | small summary |
+| `status` (run_id, optional) | **none** | handoff summary, or a list of runs |
+| `checkpoint` (run_id) | **none** | commit sha |
 
-Then produce:
+Omitting `action` behaves like today's calls (`task` means start, `run_id` means continue or approve), so old callers keep working.
 
-Current architecture summary.
-Identified architectural gaps.
-Proposed module structure.
-Data model for workflows, features and handoffs.
-Model adapter design.
-Incremental implementation plan.
-Potential compatibility issues.
+## Model adapter
 
-Keep your response under 3,000 tokens.
+`host.subagent(prompt, { workdir, model, max_tokens })` stays the only model entry point.
+- If the response carries `usage`, record it.
+- Otherwise, if `WORKFLOW_LLAMA_URL` is set, read llama.cpp `/metrics` (needs `--metrics`) before and after the call and record the difference. Otherwise record `source: "none"`.
+- Batch calls by model (rule 2) so a switch happens at most twice per review cycle.
+- Retry only transient errors. A context overflow is not retried on the same input: mark the task `blocked: too_large` and surface it.
 
-Do not implement anything until the architecture assessment is complete and approved.
+## Git checkpoints
+
+`checkpoint_mode`: `off | per_feature | per_task`, default `per_feature`. `checkpoint_approval`: `auto | ask`, default `auto`.
+- Commits go to `workflow/<id>`, never to the user's branch.
+- The dirty-tree check at start stays.
+- Recovery never resets. Uncommitted work found on resume is first saved as a `WIP` commit (or a stash, if commits are off), then the task resumes from it.
+- Review covers `checkpoint(prev)..HEAD`, which keeps review diffs at feature size.
+
+## Token evidence (`node bench/token-model.mjs`)
+
+The call sequence and prompt sizes are measured from the real engine. What happens inside each agent loop is modeled, with the same assumptions for both designs.
+- Baseline is the untracked engine.
+- Scenario: medium feature, first run, KV cache working.
+- "Processed" means prompt tokens actually computed plus generated tokens. "Sent" means the prompt tokens in `usage` plus generated tokens.
+- These figures are v2 of the model. An independent review fixed two bugs in v1: cutting turns also cut code the model must write, and the review file count was wrong. v1 overstated the time saved.
+
+| design | processed saved | generated saved | sent saved | time saved |
+|---|---|---|---|---|
+| pessimistic | 20% | 35% | 30% | 30% |
+| optimized (steps 1–3) | 38% | 38% | 52% | 39% |
+| + JS repo map for the planner | 44% | 49% | 64% | 50% |
+| + review on the implement model | 51% | 55% | 64% | 58% |
+| + thinking off, subagent system prompt halved, tool output capped at 0.6× (reviewer's estimate) | ~65% | ~66% | ~76% | ~70% |
+
+- A 60% cut in processed tokens needs every lever in the last row. It also depends on the unmeasured exploration share of turns (55% assumed; the pessimistic case uses 20%).
+- Thinking is 40k of the 73k generated tokens in the baseline. That makes it the biggest single lever for wall time.
+- The baseline planner peaks at about 37k context. That is past what a 14B-class model can hold on 16 GB, so real runs would compact, which costs more tokens than modeled.
+- Most likely to backfire:
+  - one-shot review that sees only the diff, with a hard thinking cap (it misses bugs or never writes its JSON);
+  - re-reviewing only the files a fix touched (it misses regressions elsewhere);
+  - per-feature just-in-time planning, which means more model switches.
+  One extra fix/review cycle costs 15–20k tokens.
+
+## Implementation plan (each step shippable, tests green)
+
+0. **Measure first.** Record per-response `usage` (`prompt_tokens`, `prompt_tokens_details.cached_tokens`, `completion_tokens`) and `timings` for one real run, plus turns per phase and how many turns are exploration. `/metrics` counters exclude cached tokens; in router mode they need `?model=` and reset when a model unloads. These numbers replace the modeled ones.
+1. **Wire in the untracked engine.** Replace the old tool body with an adapter to `runWorkflow`, commit `src/*.js` and `test/`, and restore the `test` script in `package.json`. *This is the biggest token saving and needs no new design.*
+2. `runner.js`: verify runs the test and build commands found by the planner directly. It calls a model only to summarize failures.
+3. **Review as one-shot calls.** JS builds the diff and sends it straight to the OpenAI-compatible endpoint, so there is no harness prompt, no tool loop and a capped thinking budget. Re-reviews cover only the files a fix touched. Implement and fix prompts get a context pack (the task's files, or an excerpt around each finding) so the model doesn't explore. Set `max_tokens` per phase.
+4. `config.js`, a JS-built repo map (file tree + exported symbols) for the planner, and `repo-profile.md` caching. Add a `review_model` option: setting it to the implement model avoids model reloads.
+5. `features.js` and the state migration: feature list first, tasks planned just in time, execution grouped by model.
+6. `checkpoint.js`.
+7. `handoff.js` and the `status` action.
+8. `usage.js`: telemetry, optional budget stop.
+
+## Compatibility risks
+
+- `package.json` lost `"type": "module"` and the test script in the latest pull. Tests pass on Node 24 through ESM auto-detection; confirm the DSH bundler handles it too.
+- Default model names (`deepseek/deepseek-reasoner`, `qwen/qwen3-coder`) must match `models.ini` aliases, or every call fails.
+- Reasoning models spend many thinking tokens on review and verify. Cap them with `max_tokens` or route those phases to a non-thinking model.
+- Each fresh subagent pays the DSH system prompt and tool schemas again. Measure that floor first. If it is above about 25% of the local context window, use fewer, larger tasks.
+- `.workflow/` is excluded via `.git/info/exclude`. Checkpoint commits must keep it out (`git add -A -- . ':!.workflow'`).
+
+First task for the implementing model: step 1 only. Report in under 500 words.
