@@ -1,111 +1,40 @@
-# Workflow Plugin - Gap Analysis & Improvements
+# Workflow Plugin: Gap Analysis
 
-## Critical Gaps
+Status of each gap from the original analysis.
+- **Engine** means it is solved in `src/workflow.js` and its modules, which are committed and tested but not yet wired into the DSH tool.
+- **Planned** means it is a step in [docs/local-model-prompts.md](docs/local-model-prompts.md).
 
-### 1. Error Handling & Recovery
-- **What if implementation fails?** Need retry logic with different approaches
-- **What if tests can't pass?** Should report stuck state, not loop forever
-- **API timeouts/failures?** Need retry with backoff
-- **Mid-workflow errors?** Should save state and report where it failed
+The DSH tool itself (`src/tools/workflow-orchestrator.js`) still has every gap until step 1 wires in the engine.
 
-### 2. Fix Cycle Logic is Fragile
-- "Findings < threshold" assumes findings are countable/comparable
-- **Severity matters more than count**: 1 critical bug > 10 minor style issues
-- Should track: critical, major, minor findings separately
-- User should be able to define what "done" means
+> An earlier version of this file marked Priority 1 as "all fixed", including an approval gate via `ask_user_question`. That was not accurate: no approval API is called anywhere in `src/`. The engine's approval works differently. It stops and returns `awaiting_approval`, and approval is a second call with the `run_id`.
 
-### 3. No Scope Control
-- **Large codebases:** Exploration phase could take 30+ minutes
-- **Small tasks:** Full workflow might be overkill
-- Should detect task complexity and adjust workflow depth
+| # | Gap | Status | How |
+|---|---|---|---|
+| 1 | Error handling and recovery | **Engine** | 2 retries with backoff per subagent call. On failure: status `failed`, state saved, resume with `run_id`, finished tasks skipped, and a retry continues from the changes already on disk. |
+| 2 | Fragile fix-cycle logic | **Engine** | Severity-based (`fix_until`, default `HIGH`). Stops at `max_fix_cycles`, or when a cycle does not lower the severity score. Unparseable reviews end as `done_with_issues`. |
+| 3 | No scope control | **Partly engine** | The planner explores only what the task needs; small tasks are encouraged. Repo map and cached repo profile: **planned** (step 5). |
+| 4 | No parallelism | **Open** | Deliberately not planned. With one model loaded at a time (`--models-max 1`), parallel subagents would compete for the same GPU and thrash the cache. Revisit if you run several models at once. |
+| 5 | Approval flow | **Engine** | Stops after planning. Feedback re-plans instead of aborting; you can edit `plan.md` and `tasks.json` before approving. `auto_approve` skips the stop. |
+| 6 | No state persistence | **Engine** | `.workflow/runs/<id>/state.json`, written atomically after every step. Resumes from any conversation. |
+| 7 | Limited reporting | **Engine** | `report.md`, review JSON files, `verify.json`, and a small JSON result. |
+| 8 | No cost or time awareness | **Planned** | Step 2 (`usage.jsonl`, totals in the result). A cost model already exists: `bench/token-model.mjs`. |
+| 9 | `plan_model` not used | **Engine** | Used for plan, review and verify; `implement_model` for implement and fix. Saved in `state.json`. |
+| 10 | Fake approval gate | **Engine** | The real stop described in row 5. It does not need a DSH approval API. |
+| 11 | No workspace isolation | **Partly engine** | Refuses to start on a dirty tree, never commits, and reviews only its own diff. Work branch and checkpoints: **planned** (step 8). |
+| 12 | Progress feedback | **Engine** | `host.progress` messages per task, review batch and fix cycle ("implementing T2 (2/4): …"). |
+| 13 | Interactive vs batch mode | **Engine** | Interactive by default (approval stop). `auto_approve: true` gives batch mode. |
+| 14 | Configuration complexity | **Engine** | Only `task` or `run_id` is needed; everything else has defaults in `DEFAULTS`. |
 
-### 4. No Parallelism
-- Multiple independent features could be implemented in parallel subagents
-- Review could happen while remaining implementation continues
+## Still open
 
-## Missing Features
+- **Wiring the engine into the DSH tool** (step 1). Until then, nothing above is usable from DSH.
+- **Model names:** the defaults are hosted model names. On local llama.cpp they must match `models.ini`.
+- **Token savings:** modeled, not measured. The plan saves about 38% of tokens as written, and about 60% needs the extra levers in [dev-workflow-arch.md](dev-workflow-arch.md). Step 2 plus one real run settles which figure is right.
 
-### 5. Better Approval Flow
-- Plan rejection → should trigger re-planning, not just stop
-- Allow user feedback: "Good plan, but change X"
-- Implementation checkpoint: show progress periodically
-- Final approval: user reviews results before marking complete
+## Answers to the original questions
 
-### 6. No State Persistence
-- Can't pause/resume workflow
-- Session restart loses progress
-- Should save checkpoint state for recovery
-
-### 7. Limited Output/Reporting
-- Where do results go? (file? DSH UI? console?)
-- Should generate structured report with:
-  - Changed files list
-  - Test results
-  - Known remaining issues
-  - Links/references
-
-### 8. No Cost/Time Awareness
-- No token usage tracking across models
-- No time estimates
-- No cost estimation for user before starting
-
-## Technical Issues
-
-### 9. Plan Model Not Actually Used
-- Current code defines `plan_model` parameter but never passes it to agent calls
-- Planning uses root agent model regardless
-
-### 10. Approval Gate is Fake
-- Code says "In actual DSH plugin, this would use the approval API"
-- Currently just assumes approval
-- Need real `approve()` call that blocks until user responds
-
-### 11. No Workspace Isolation
-- What if workflow runs while user is editing?
-- Should create worktree or branch for safety
-- Risk of conflicts with user's ongoing work
-
-## UX Improvements
-
-### 12. Better Progress Feedback
-- "Exploring codebase... (5 min)"
-- "Implementing feature 2/5..."
-- "Reviewing changes..."
-- Real-time status updates during long operations
-
-### 13. Interactive Mode vs Batch Mode
-- **Batch:** Run entire workflow, report at end (current)
-- **Interactive:** Check in at each major phase (better UX)
-
-### 14. Configuration Complexity
-- Too many parameters = decision paralysis
-- Should have sensible defaults for most users
-- Power users can customize
-
-## Recommended Additions to Plan
-
-### Priority 1 (Must Have) - ALL FIXED ✅
-- [x] Real approval gate using DSH approval API (via `ask_user_question`)
-- [x] Actually use `plan_model` parameter in agent calls
-- [x] Proper error handling with retry logic (`withRetry` wrapper)
-- [x] Severity-based fix cycle termination (critical/major/minor classification)
-
-### Priority 2 (Should Have)
-- [ ] Create git branch for workflow changes
-- [ ] Structured output report
-- [ ] Better progress feedback
-- [ ] Plugin settings for default models
-
-### Priority 3 (Nice to Have)
-- [ ] State persistence for pause/resume
-- [ ] Cost/time tracking
-- [ ] Parallel implementation of independent features
-- [ ] Interactive vs batch mode options
-
-## Questions to Answer
-
-1. Should workflow create a git branch or work on current branch?
-2. How should approval rejections be handled? (re-plan, abort, user input?)
-3. What constitutes "done" for fix cycles? (no critical findings? user approval?)
-4. Should there be a maximum runtime?
-5. How much detail should progress updates include?
+1. **Branch or current branch?** The current branch for now, with nothing committed. Step 8 adds a `workflow/<run_id>` work branch.
+2. **Approval rejections?** Feedback re-plans; there is no abort path.
+3. **What is "done" for fix cycles?** No findings at `fix_until` or above, or one of the stop conditions in row 2.
+4. **Maximum runtime?** Not enforced. Step 3 adds a timeout for test and build commands, and step 2 makes the time visible.
+5. **Progress detail?** One line per task, review batch and fix cycle.

@@ -1,3 +1,8 @@
+> **Superseded.** This is the original plan, kept for history. Current docs: [README.md](README.md) (overview), [docs/usage.md](docs/usage.md) (how to use), [dev-workflow-arch.md](dev-workflow-arch.md) (architecture and token evidence), [GAPS.md](GAPS.md) (what is fixed). Several ideas below were replaced:
+> - Approval via a DSH approval API became a stop-and-resume with `run_id`.
+> - Plugin settings became `DEFAULTS` in `src/workflow.js`.
+> - "Turbo Fusion" root-agent phases became fresh subagents on `plan_model`.
+
 # Dev Workflow Orchestrator Plugin Plan
 
 ## Goal

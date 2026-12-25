@@ -5,9 +5,11 @@ Secondary constraint: one model loaded at a time (llama.cpp `--models-max 1`, RX
 
 ## Where the repo actually is
 
+User docs: [README.md](README.md) and [docs/usage.md](docs/usage.md). Build prompts: [docs/local-model-prompts.md](docs/local-model-prompts.md).
+
 There are two implementations. Do not design a third.
 
-| | Committed, wired in | Untracked, not wired in |
+| | Old tool (wired into DSH) | Engine (committed in 502008d, not wired in) |
 |---|---|---|
 | Files | `src/tools/workflow-orchestrator.js` | `src/workflow.js`, `src/run-state.js`, `src/findings.js`, `src/prompts.js`, `test/` (15 passing) |
 | State | in memory only | `.workflow/runs/<id>/state.json`, resumable by `run_id` |
@@ -17,7 +19,7 @@ There are two implementations. Do not design a third.
 
 `src/cli.js` and `src/config.js` do not exist. Ignore any instruction that says to preserve them.
 
-Most of the original goals are already met by the untracked code:
+Most of the original goals are already met by the engine:
 - Persistent state: `state.json`.
 - Resuming from a new conversation: `run_id`.
 - Recovering an interrupted run: finished tasks are skipped.
@@ -103,7 +105,7 @@ Omitting `action` behaves like today's calls (`task` means start, `run_id` means
 ## Token evidence (`node bench/token-model.mjs`)
 
 The call sequence and prompt sizes are measured from the real engine. What happens inside each agent loop is modeled, with the same assumptions for both designs.
-- Baseline is the untracked engine.
+- Baseline is the engine (`src/workflow.js`).
 - Scenario: medium feature, first run, KV cache working.
 - "Processed" means prompt tokens actually computed plus generated tokens. "Sent" means the prompt tokens in `usage` plus generated tokens.
 - These figures are v2 of the model. An independent review fixed two bugs in v1: cutting turns also cut code the model must write, and the review file count was wrong. v1 overstated the time saved.
@@ -128,7 +130,7 @@ The call sequence and prompt sizes are measured from the real engine. What happe
 ## Implementation plan (each step shippable, tests green)
 
 0. **Measure first.** Record per-response `usage` (`prompt_tokens`, `prompt_tokens_details.cached_tokens`, `completion_tokens`) and `timings` for one real run, plus turns per phase and how many turns are exploration. `/metrics` counters exclude cached tokens; in router mode they need `?model=` and reset when a model unloads. These numbers replace the modeled ones.
-1. **Wire in the untracked engine.** Replace the old tool body with an adapter to `runWorkflow`, commit `src/*.js` and `test/`, and restore the `test` script in `package.json`. *This is the biggest token saving and needs no new design.*
+1. **Wire in the engine.** Replace the old tool body with an adapter to `runWorkflow`, and restore `"type": "module"` and the `test` script in `package.json`. *This is the biggest token saving and needs no new design.*
 2. `runner.js`: verify runs the test and build commands found by the planner directly. It calls a model only to summarize failures.
 3. **Review as one-shot calls.** JS builds the diff and sends it straight to the OpenAI-compatible endpoint, so there is no harness prompt, no tool loop and a capped thinking budget. Re-reviews cover only the files a fix touched. Implement and fix prompts get a context pack (the task's files, or an excerpt around each finding) so the model doesn't explore. Set `max_tokens` per phase.
 4. `config.js`, a JS-built repo map (file tree + exported symbols) for the planner, and `repo-profile.md` caching. Add a `review_model` option: setting it to the implement model avoids model reloads.

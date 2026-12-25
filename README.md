@@ -1,79 +1,100 @@
 # Dev Workflow Orchestrator
 
-A DSH plugin that orchestrates development workflows with configurable models for different phases: planning, implementation, review, and iterative fixes.
+A DSH plugin that runs a development task through **plan → approve → implement → review ⇄ fix → verify**, using one model for thinking work and another for coding. It is built to keep every model inside its context window, and to use as few tokens as possible on a local llama.cpp setup.
 
-## Workflow Phases
+## Status: read this first
 
-1. **Plan** - Explore codebase and generate implementation plan
-2. **Implement** - Build features following project patterns
-3. **Review** - Critical review of changes with severity-based findings
-4. **Fix** - Iterative fix cycles until quality threshold is met
-5. **Verify** - Final test suite and build verification
+| Part | State |
+|---|---|
+| Workflow engine (`src/workflow.js`, `run-state.js`, `findings.js`, `prompts.js`) | Built, 15 tests passing |
+| DSH tool (`src/tools/workflow-orchestrator.js`) | **Still the old version.** It does not use the engine and does not run (it calls an undefined `subagent`). |
+| Wiring the tool to the engine | Step 1 in [`docs/local-model-prompts.md`](docs/local-model-prompts.md) |
+| Token telemetry, verify in code, repo map, features, git checkpoints, handoff | Planned: steps 2–9 |
 
-## Model Configuration
+Until step 1 is done, the usage described below applies to the engine, not to the tool you see in DSH.
 
-The plugin supports configurable models for each phase:
+## How it works in one minute
 
-- `plan_model` - Model for planning and review phases
-- `implement_model` - Model for implementation and fix phases
+1. **You give it a task.** It checks that you are in a git repo with a clean working tree, creates a run folder at `.workflow/runs/<run_id>/`, and a planner writes `plan.md` and `tasks.json`.
+2. **It stops for your approval.** Read the plan; you can edit `plan.md` or `tasks.json` directly. Approve, or send feedback to get a revised plan.
+3. **It implements.** Each task gets a fresh subagent with an empty context, which leaves a short note for the tasks after it.
+4. **It reviews and fixes.** Reviewers write their findings as JSON. Fix cycles run while findings at `HIGH` or above remain, up to 3 cycles, and stop early if a cycle makes no progress.
+5. **It verifies.** Tests, build and lint run, and a `report.md` is written. Nothing is committed: you read `git diff` and commit yourself.
 
-Defaults are provided but can be overridden per-call or set in plugin settings.
+If anything fails, call it again with the same `run_id`. It resumes where it stopped, and finished tasks are not redone.
+
+## Quick start
+
+In a DSH conversation, in the repo you want to change:
+
+```text
+Use the workflow-orchestrator tool with task:
+"Add rate limiting to POST /login: 5 attempts per minute per IP, return 429 with Retry-After.
+Tests for the limit and the reset. The route is in src/auth/routes.ts."
+```
+
+It returns `awaiting_approval` with a `run_id` and the task list. Then:
+
+| You want to | Call the tool with |
+|---|---|
+| Approve the plan | `{ "run_id": "<run_id>" }` |
+| Change the plan | `{ "run_id": "<run_id>", "feedback": "Split T2 into two tasks; skip the admin UI" }` |
+| Resume after a failure | `{ "run_id": "<run_id>" }` |
+| Skip the approval stop | `{ "task": "...", "auto_approve": true }` |
+
+The full parameter list, return values and run folder layout are in **[docs/usage.md](docs/usage.md)**.
+
+## Models
+
+Two models, set per call or as defaults:
+
+| Parameter | Used for | Default |
+|---|---|---|
+| `plan_model` | plan, review, verify | `deepseek/deepseek-reasoner` |
+| `implement_model` | implement, fix | `qwen/qwen3-coder` |
+
+On a local llama.cpp setup, these must be the model names from your `models.ini`, or every call fails. With `--models-max 1`, each switch between the two models reloads a model. See [docs/usage.md#running-locally](docs/usage.md#running-locally).
+
+## Writing tasks that work
+
+The biggest lever on quality and token use is the task itself:
+- **Give acceptance criteria.** "Add rate limiting" leads to open-ended exploration; numbers and status codes do not.
+- **Name the files or area** if you know them.
+- **One feature per run.** If the plan has more than about 8 tasks, send feedback to cut it, or split the work into several runs.
+
+More in [docs/context-management.md](docs/context-management.md).
+
+## Documentation
+
+| Doc | What it is for |
+|---|---|
+| [docs/usage.md](docs/usage.md) | How to call the tool: parameters, statuses, run folder, recovery, local setup |
+| [docs/context-management.md](docs/context-management.md) | Why the workflow is shaped the way it is, and how to size tasks |
+| [dev-workflow-arch.md](dev-workflow-arch.md) | Architecture plan and token-savings evidence |
+| [docs/local-model-prompts.md](docs/local-model-prompts.md) | Step-by-step prompts for building the rest with your local model |
+| [GAPS.md](GAPS.md) | Known gaps and what is fixed |
+| [PLAN.md](PLAN.md) | Original plan (superseded, kept for history) |
 
 ## Installation
 
-Install from the local repository:
+`package.json` declares a DSH bundle with `src/index.js` as its manifest, and `cordis.patch.yml` holds the tool's DSH definition. Install it as a local plugin from this folder, using DSH's plugin install for local paths, for example:
 
 ```bash
-# Clone this repo
-git clone https://github.com/apptray/dev-workflow-orchestrator.git
-
-# Install as DSH plugin bundle
-dsh plugin install file:///path/to/dev-workflow-orchestrator
+git clone git@github.com:WilliamPring/workflow-orchestrator.git
+dsh plugin install file:///path/to/workflow-orchestrator
 ```
 
-Or install directly from the plugin manager.
-
-## Usage
-
-Basic usage with defaults:
-
-```json
-{
-  "tool": "workflow-orchestrator",
-  "parameters": {
-    "task": "Implement feature X with acceptance criteria Y and Z"
-  }
-}
-```
-
-Customize models:
-
-```json
-{
-  "tool": "workflow-orchestrator",
-  "parameters": {
-    "task": "Implement feature X",
-    "plan_model": "deepseek/deepseek-reasoner",
-    "implement_model": "qwen/qwen3-coder"
-  }
-}
-```
+The exact install command depends on your DSH version.
 
 ## Development
 
-### Running Tests
-
 ```bash
-npm test
+node --test test/*.test.js     # engine tests; uses a fake model, no LLM needed
+node --no-warnings bench/token-model.mjs   # token cost model: current engine vs optimized design
 ```
 
-### Building
-
-```bash
-npm run build
-```
+There is no build step. `npm test` will work once step 1 adds the `test` script to `package.json`.
 
 ## License
 
-MIT# workflow-orchestrator
-# workflow-orchestrator
+MIT

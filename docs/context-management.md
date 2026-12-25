@@ -1,5 +1,7 @@
 # Context management
 
+How to call the tool is in [usage.md](usage.md). The token evidence behind these rules is in [dev-workflow-arch.md](../dev-workflow-arch.md#token-evidence-node-benchtoken-modelmjs).
+
 Every model has a fixed context window: the prompt, every file it reads, every command output and every message it writes all count against it. When an agent fills it, the harness truncates or compacts the conversation, and the agent loses things. Usually it loses the plan, the acceptance criteria, or what it already changed. The symptoms are familiar: work redone, the plan half-followed, "I've completed the task" when it hasn't.
 
 A one-shot "implement this whole feature" agent hits that limit sooner or later. This plugin is built so that no single agent has to hold the whole job.
@@ -42,3 +44,7 @@ If your `implement_model` has a small window (say 32k):
 - Ask in `feedback` for more, smaller tasks ("one file per task where possible").
 - Lower `review_batch_size` to around 5 and `fix_batch_size` to around 4. Both are set in `DEFAULTS` in `src/workflow.js`, and both can also be passed as parameters.
 - Use a larger-context model for `plan_model`. Planning and review read more of the codebase than implementation does.
+
+## Measuring it
+
+Token use is modeled today, not measured: run `node --no-warnings bench/token-model.mjs` for the model. Real per-call numbers come with step 2 of [local-model-prompts.md](local-model-prompts.md), which writes `usage.jsonl` to each run folder and adds token totals to the result.
