@@ -2,7 +2,8 @@
 //
 // This module has no dependency on the DSH plugin API. It talks to the host
 // through a small object, so it can be tested with a fake host:
-//   host.subagent(prompt, { workdir, model }) -> Promise<string>   (required)
+//   host.subagent(prompt, { workdir, model, label }) -> Promise<string>  (required)
+//   label is a short tag for the child ("plan", "T3", "review 2", "verify"); hosts may use it for display.
 //   host.progress(message)                                          (optional)
 //   host.cwd, host.defaults, host.retryDelayMs                      (optional)
 
@@ -101,7 +102,7 @@ export async function runWorkflow(params, host) {
   const save = () => saveState(paths, state);
   const note = (event) => state.history.push({ at: new Date().toISOString(), phase: state.phase, event });
   const call = (prompt, model, label) =>
-    withRetry((attempt) => host.subagent(typeof prompt === "function" ? prompt(attempt) : prompt, { workdir: repo, model }), {
+    withRetry((attempt) => host.subagent(typeof prompt === "function" ? prompt(attempt) : prompt, { workdir: repo, model, label }), {
       delayMs: host.retryDelayMs ?? 1000,
       onRetry: (attempt, e) => progress(`${label}: attempt ${attempt} failed (${e.message}), retrying`),
     });

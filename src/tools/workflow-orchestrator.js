@@ -89,10 +89,10 @@ async function resolveWorkspace(ctx, parent, signal) {
 }
 
 /** One blocking child run: start on the configured provider, wait, hand back its text. */
-async function runChild(ctx, config, parent, signal, prompt, { workdir, model } = {}) {
+async function runChild(ctx, config, parent, signal, prompt, { workdir, model, label } = {}) {
   const spec = {
     provider: config.provider || "spawn",
-    label: "workflow-orchestrator child",
+    label: label ? `workflow ${label}` : "workflow child",
     prompt: [{ type: "text", text: prompt }],
     parent,
     signal,

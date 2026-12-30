@@ -32,7 +32,7 @@ function fakeHost(script = {}) {
     async subagent(prompt, opts) {
       const kind = /planning/.test(prompt) ? "plan" : /implementing ONE task/.test(prompt) ? "implement"
         : /reviewing/.test(prompt) ? "review" : /fixing/.test(prompt) ? "fix" : /final verification/.test(prompt) ? "verify" : "?";
-      calls.push({ kind, prompt, model: opts.model });
+      calls.push({ kind, prompt, model: opts.model, label: opts.label });
       if (script.fail?.(kind, prompt, calls)) throw new Error(`scripted failure in ${kind}`);
       if (kind === "plan") {
         const plan = prompt.match(/1\. (\S+): the plan/)[1];
@@ -95,6 +95,19 @@ test("approve -> one fresh subagent per task -> review -> fix -> clean -> verify
   assert.ok(fs.existsSync(path.join(repo, r.report_file)));
   // fix prompt only asks for the HIGH finding, not the LOW one
   assert.match(calls[4].prompt, /Fix only these ids: F1\./);
+});
+
+test("each subagent call carries a descriptive label", async () => {
+  const { host, calls } = fakeHost({
+    reviews: [[{ severity: "HIGH", file: "src/T1.js", summary: "bug" }], []],
+  });
+  const first = await runWorkflow({ task: "add things", repo }, host);
+  await runWorkflow({ run_id: first.run_id, repo }, host);
+
+  assert.deepEqual(
+    calls.map((c) => c.label),
+    ["plan", "T1", "T2", "review 1", "fix 1", "review 2", "verify"],
+  );
 });
 
 test("feedback re-plans instead of aborting", async () => {
