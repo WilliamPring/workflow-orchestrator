@@ -6,7 +6,7 @@ A DSH plugin that runs a development task through **plan → approve → impleme
 
 | Part | State |
 |---|---|
-| Workflow engine (`src/workflow.js`, `run-state.js`, `findings.js`, `prompts.js`) | Built, 17 tests passing |
+| Workflow engine (`src/workflow.js`, `run-state.js`, `findings.js`, `prompts.js`) | Built, 18 tests passing |
 | DSH tool (`src/tools/workflow-orchestrator.js`) | Wired to the engine and registered in DSH. It drives the engine through the subagents service: `host.subagent` calls `ctx.subagents.startActivation`, and `execute` calls `runWorkflow`. |
 | Wiring the tool to the engine | Done (step 1 in [`docs/local-model-prompts.md`](docs/local-model-prompts.md)) |
 | Token telemetry, verify in code, repo map, features, git checkpoints, handoff | Planned: steps 2–9 |
@@ -22,6 +22,61 @@ The usage described below applies to the workflow-orchestrator tool in DSH.
 5. **It verifies.** Tests, build and lint run, and a `report.md` is written. Nothing is committed: you read `git diff` and commit yourself.
 
 If anything fails, call it again with the same `run_id`. It resumes where it stopped, and finished tasks are not redone.
+
+## The flow: what runs, what reads, what writes
+
+```
+you:  { task: "Add rate limiting ..." }
+        │
+        ▼
+┌─ PLAN ─────────────────────────────────────────────────
+│ 1 planner subagent                            plan_model
+│   reads   task.md · README/docs · the dirs the task touches
+│   writes  plan.md · tasks.json
+└─ engine renders TODO.md from tasks.json (ticked as tasks complete)
+        │
+        ▼
+  AWAITING_APPROVAL   you: approve │ feedback │ edit plan.md / tasks.json
+        │
+        ▼
+┌─ IMPLEMENT ────────────────────────────────────────────
+│ one fresh subagent per task, in order        implement_model
+│   T1  reads   task.md · plan.md · tasks.json · notes/
+│       writes  code + tests · notes/T1.md
+│   T2  reads   notes/T1.md (if relevant)
+│       writes  code + tests · notes/T2.md      …and so on
+└─
+        ▼
+┌─ REVIEW ⇄ FIX ─────────────────────────────────────────
+│ reviewer            reads   git diff <base commit>
+│                     writes  reviews/cycle-N[-batch-M].json (findings)
+│ fixer (if HIGH+)    reads   the findings file
+│                     writes  code edits · appends notes/fixes.md
+│ repeat until: no HIGH+ findings │ max_fix_cycles (3) │ score not dropping
+└─
+        ▼
+┌─ VERIFY ───────────────────────────────────────────────
+│ 1 verify subagent                              plan_model
+│   runs    full tests · build · lint (commands from the plan, else found)
+│   writes  verify.json · report.md
+└─
+        ▼
+done / done_with_issues
+you:  read git diff · commit yourself — nothing is auto-committed
+```
+
+In the DSH GUI the subagents appear as `workflow plan`, `workflow T1`, `workflow review 1`, `workflow fix 1`, `workflow verify`. Every file above lives in the run folder; its full layout is in [docs/usage.md](docs/usage.md#the-run-folder).
+
+## Notes: how agents hand off to each other
+
+Every implementer starts with an **empty context**: T3 knows nothing about what T1 and T2 did. The `notes/` folder is their shared memory:
+
+- Each implement task ends by writing `notes/T<n>.md`: files changed, tests run and their result, anything later tasks or the reviewer must know.
+- The next task's prompt points at `notes/` with "read if relevant" — the agent reads only what matters, so its context stays small.
+- Fixers append to `notes/fixes.md`: per finding id, fixed / not fixed and why, including findings they rejected.
+- If a task is too big to finish, the agent writes what is left into its notes file instead of losing the work.
+
+Why notes instead of pasting earlier work into prompts: prompts stay tiny (a path, not content), and each agent reads only the notes relevant to it. The same idea runs through the whole workflow — goal, plan, tasks, findings and verification results are all files on disk, and every subagent gets paths, never pasted content.
 
 ## Quick start
 
