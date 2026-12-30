@@ -1,12 +1,67 @@
 {
   "name": "@william/workflow-orchestrator",
   "version": "1.0.1",
-  "description": "workflow-orchestrator's development workflow plugin",
+  "description": "A production-grade development workflow orchestrator for DeepSeek Harness that automates plan → implement → review → fix → verify cycles",
   "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "type": "module",
+  "module": "src/index.js",
   "dsh": {
     "bundle": {
-      "manifest": "src/index.js",
-      "patch": []
+      "patch": "./cordis.patch.yml"
     }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:watch": "node --test --watch test/*.test.js",
+    "test:coverage": "node --experimental-coverage test/*.test.js",
+    "lint": "eslint src test --fix",
+    "format": "prettier --write src test",
+    "format:check": "prettier --check src test",
+    "bench": "node bench/token-model.mjs"
+  },
+  "keywords": [
+    "deepseek",
+    "dsh",
+    "deepseek-harness",
+    "workflow",
+    "orchestrator",
+    "automation",
+    "ai",
+    "llm",
+    "development",
+    "tool",
+    "plugin"
+  ],
+  "author": {
+    "name": "William Pring",
+    "url": "https://github.com/WilliamPring",
+    "email": "will@williampring.com"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WilliamPring/workflow-orchestrator.git"
+  },
+  "bugs": {
+    "url": "https://github.com/WilliamPring/workflow-orchestrator/issues"
+  },
+  "homepage": "https://github.com/WilliamPring/workflow-orchestrator#readme",
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/WilliamPring"
+  },
+  "packageManager": "pnpm@latest",
+  "devDependencies": {
+    "eslint": "^8.56.0",
+    "eslint-config-prettier": "^9.1.0",
+    "eslint-plugin-node": "^11.1.0",
+    "prettier": "^3.3.0"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "3.20.1"
   }
 }

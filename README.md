@@ -6,16 +6,16 @@ A DSH plugin that runs a development task through **plan → approve → impleme
 
 | Part | State |
 |---|---|
-| Workflow engine (`src/workflow.js`, `run-state.js`, `findings.js`, `prompts.js`) | Built, 15 tests passing |
-| DSH tool (`src/tools/workflow-orchestrator.js`) | **Still the old version.** It does not use the engine and does not run (it calls an undefined `subagent`). |
-| Wiring the tool to the engine | Step 1 in [`docs/local-model-prompts.md`](docs/local-model-prompts.md) |
+| Workflow engine (`src/workflow.js`, `run-state.js`, `findings.js`, `prompts.js`) | Built, 17 tests passing |
+| DSH tool (`src/tools/workflow-orchestrator.js`) | Wired to the engine and registered in DSH. It drives the engine through the subagents service: `host.subagent` calls `ctx.subagents.startActivation`, and `execute` calls `runWorkflow`. |
+| Wiring the tool to the engine | Done (step 1 in [`docs/local-model-prompts.md`](docs/local-model-prompts.md)) |
 | Token telemetry, verify in code, repo map, features, git checkpoints, handoff | Planned: steps 2–9 |
 
-Until step 1 is done, the usage described below applies to the engine, not to the tool you see in DSH.
+The usage described below applies to the workflow-orchestrator tool in DSH.
 
 ## How it works in one minute
 
-1. **You give it a task.** It checks that you are in a git repo with a clean working tree, creates a run folder at `.workflow/runs/<run_id>/`, and a planner writes `plan.md` and `tasks.json`.
+1. **You give it a task.** It checks that you are in a git repo with a clean working tree, creates a run folder at `.workflow/runs/<run_id>/`, and a planner writes `plan.md` and `tasks.json`. The engine renders `TODO.md` from them: a checklist with exact file paths, ticked as tasks complete.
 2. **It stops for your approval.** Read the plan; you can edit `plan.md` or `tasks.json` directly. Approve, or send feedback to get a revised plan.
 3. **It implements.** Each task gets a fresh subagent with an empty context, which leaves a short note for the tasks after it.
 4. **It reviews and fixes.** Reviewers write their findings as JSON. Fix cycles run while findings at `HIGH` or above remain, up to 3 cycles, and stop early if a cycle makes no progress.
@@ -33,7 +33,7 @@ Use the workflow-orchestrator tool with task:
 Tests for the limit and the reset. The route is in src/auth/routes.ts."
 ```
 
-It returns `awaiting_approval` with a `run_id` and the task list. Then:
+It returns `awaiting_approval` with a `run_id`, the task list and `todo_file`. Then:
 
 | You want to | Call the tool with |
 |---|---|
@@ -46,14 +46,14 @@ The full parameter list, return values and run folder layout are in **[docs/usag
 
 ## Models
 
-Two models, set per call or as defaults:
+Two model slots, set per call or as defaults. Both default to `radiance/qwen4-35b-a3b-iq4r`; any allowed route can be passed per call to switch, e.g. `llama-local/Qwen3-Coder`.
 
 | Parameter | Used for | Default |
 |---|---|---|
-| `plan_model` | plan, review, verify | `deepseek/deepseek-reasoner` |
-| `implement_model` | implement, fix | `qwen/qwen3-coder` |
+| `plan_model` | plan, review, verify | `radiance/qwen4-35b-a3b-iq4r` |
+| `implement_model` | implement, fix | `radiance/qwen4-35b-a3b-iq4r` |
 
-On a local llama.cpp setup, these must be the model names from your `models.ini`, or every call fails. With `--models-max 1`, each switch between the two models reloads a model. See [docs/usage.md#running-locally](docs/usage.md#running-locally).
+Models are `provider/model` routes and must match a route configured in DSH and allowed for subagents. On a local llama.cpp setup, these must be the model names from your `models.ini`, or every call fails. With `--models-max 1`, each switch between the two models reloads a model. See [docs/usage.md#running-locally](docs/usage.md#running-locally).
 
 ## Writing tasks that work
 
@@ -93,7 +93,7 @@ node --test test/*.test.js     # engine tests; uses a fake model, no LLM needed
 node --no-warnings bench/token-model.mjs   # token cost model: current engine vs optimized design
 ```
 
-There is no build step. `npm test` will work once step 1 adds the `test` script to `package.json`.
+There is no build step. `npm test` runs the engine tests (`node --test test/*.test.js`).
 
 ## License
 

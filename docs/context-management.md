@@ -8,7 +8,7 @@ A one-shot "implement this whole feature" agent hits that limit sooner or later.
 
 ## The six rules the plugin follows
 
-1. **State lives on disk, not in the conversation.** The plan, task list, notes, findings and progress are files in `.workflow/runs/<id>/`. If an agent forgets something, it can read it back. If the whole session dies, `run_id` resumes from `state.json`.
+1. **State lives on disk, not in the conversation.** The plan, task list, notes, findings and progress are files in `.workflow/runs/<id>/` (`TODO.md` is the live checklist rendered from the task list). If an agent forgets something, it can read it back. If the whole session dies, `run_id` resumes from `state.json`.
 
 2. **Paths, not pasted content.** Prompts say "the plan is at `plan.md`, read the sections for your task". They don't paste the plan. A 3,000-word plan pasted into ten prompts costs 30,000 words. A path costs one line.
 

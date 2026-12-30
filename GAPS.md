@@ -1,10 +1,10 @@
 # Workflow Plugin: Gap Analysis
 
 Status of each gap from the original analysis.
-- **Engine** means it is solved in `src/workflow.js` and its modules, which are committed and tested but not yet wired into the DSH tool.
+- **Engine** means it is solved in `src/workflow.js` and its modules, which are committed, tested, and now wired into the DSH tool.
 - **Planned** means it is a step in [docs/local-model-prompts.md](docs/local-model-prompts.md).
 
-The DSH tool itself (`src/tools/workflow-orchestrator.js`) still has every gap until step 1 wires in the engine.
+The DSH tool (`src/tools/workflow-orchestrator.js`) now wires in the engine (step 1), so the **Engine** gaps below are usable from DSH.
 
 > An earlier version of this file marked Priority 1 as "all fixed", including an approval gate via `ask_user_question`. That was not accurate: no approval API is called anywhere in `src/`. The engine's approval works differently. It stops and returns `awaiting_approval`, and approval is a second call with the `run_id`.
 
@@ -16,7 +16,7 @@ The DSH tool itself (`src/tools/workflow-orchestrator.js`) still has every gap u
 | 4 | No parallelism | **Open** | Deliberately not planned. With one model loaded at a time (`--models-max 1`), parallel subagents would compete for the same GPU and thrash the cache. Revisit if you run several models at once. |
 | 5 | Approval flow | **Engine** | Stops after planning. Feedback re-plans instead of aborting; you can edit `plan.md` and `tasks.json` before approving. `auto_approve` skips the stop. |
 | 6 | No state persistence | **Engine** | `.workflow/runs/<id>/state.json`, written atomically after every step. Resumes from any conversation. |
-| 7 | Limited reporting | **Engine** | `report.md`, review JSON files, `verify.json`, and a small JSON result. |
+| 7 | Limited reporting | **Engine** | `report.md`, the `TODO.md` checklist, review JSON files, `verify.json`, and a small JSON result. |
 | 8 | No cost or time awareness | **Planned** | Step 2 (`usage.jsonl`, totals in the result). A cost model already exists: `bench/token-model.mjs`. |
 | 9 | `plan_model` not used | **Engine** | Used for plan, review and verify; `implement_model` for implement and fix. Saved in `state.json`. |
 | 10 | Fake approval gate | **Engine** | The real stop described in row 5. It does not need a DSH approval API. |
@@ -27,7 +27,6 @@ The DSH tool itself (`src/tools/workflow-orchestrator.js`) still has every gap u
 
 ## Still open
 
-- **Wiring the engine into the DSH tool** (step 1). Until then, nothing above is usable from DSH.
 - **Model names:** the defaults are hosted model names. On local llama.cpp they must match `models.ini`.
 - **Token savings:** modeled, not measured. The plan saves about 38% of tokens as written, and about 60% needs the extra levers in [dev-workflow-arch.md](dev-workflow-arch.md). Step 2 plus one real run settles which figure is right.
 

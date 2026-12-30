@@ -1,235 +1,269 @@
-import { registerTool } from "@dsh/plugin-api";
+// Host adapter for the workflow-orchestrator DSH tool.
+//
+// The engine (src/workflow.js) is deliberately DSH-agnostic: it drives
+// plan -> implement -> review -> fix -> verify through a single
+// host.subagent(prompt, { workdir, model }) hook. This file is the only DSH
+// coupling: it turns that hook into blocking child runs on the "spawn"
+// subagent provider (caller delivery), registers the tool with the tools
+// service, and renders engine results for the calling agent.
 
-// Helper function with retry logic
-async function withRetry(fn, { maxRetries = 3, delay = 1000 } = {}) {
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+import { defineTool } from "@deepseek-ai/dsh-tools";
+
+import { runWorkflow } from "../workflow.js";
+
+const TOOL_NAME = "workflow-orchestrator";
+
+/** Engine parameters, passed through from the tool arguments verbatim. */
+const ENGINE_PARAMS = [
+  "task",
+  "run_id",
+  "feedback",
+  "repo",
+  "auto_approve",
+  "plan_model",
+  "implement_model",
+  "fix_until",
+  "max_fix_cycles",
+  "review_batch_size",
+  "fix_batch_size",
+];
+
+/** Join the text blocks of a finished child run into one string. */
+function outputToText(output) {
+  if (typeof output === "string") return output;
+  if (!Array.isArray(output)) return "";
+  return output
+    .filter((b) => b && b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+/** Split a "provider/model" route; null when it is not a usable route. */
+function splitModelRoute(model) {
+  const s = String(model ?? "").trim();
+  const i = s.indexOf("/");
+  if (i <= 0 || i === s.length - 1) return null;
+  return { provider: s.slice(0, i), model: s.slice(i + 1) };
+}
+
+/** Short summary of an engine result for the calling agent; details stay on disk. */
+function renderResult(value) {
+  const head = value.run_id ? `Workflow run ${value.run_id}: ${value.status}.` : `Workflow: ${value.status}.`;
+  const lines = [head];
+  if (value.reason) lines.push(`Reason: ${value.reason}`);
+  if (value.error) lines.push(`Error${value.phase ? ` (phase: ${value.phase})` : ""}: ${value.error}`);
+  if (value.status === "awaiting_approval") {
+    if (value.plan_file) lines.push(`Plan: ${value.plan_file}`);
+    if (value.todo_file) lines.push(`Checklist: ${value.todo_file}`);
+    if (Array.isArray(value.tasks) && value.tasks.length > 0) {
+      lines.push(`Tasks:\n${value.tasks.map((t) => `- ${t}`).join("\n")}`);
+    }
+  }
+  const s = value.summary;
+  if (s && typeof s === "object") {
+    lines.push(`Tasks done: ${s.tasks_done ?? "?"}`);
+    if (s.findings && typeof s.findings === "object") {
+      const parts = Object.entries(s.findings).map(([k, v]) => `${k} ${v}`);
+      lines.push(`Findings: ${parts.length > 0 ? parts.join(", ") : "none"}`);
+    }
+    lines.push(`Fix cycles: ${s.fix_cycles ?? 0}`);
+    if (s.verify && typeof s.verify === "object") {
+      lines.push(`Verification: tests=${s.verify.tests ?? "?"} build=${s.verify.build ?? "?"} lint=${s.verify.lint ?? "?"}`);
+    }
+    if (Array.isArray(s.warnings) && s.warnings.length > 0) lines.push(`Warnings: ${s.warnings.join("; ")}`);
+    if (value.report_file) lines.push(`Report: ${value.report_file}`);
+  }
+  if (value.next_step) lines.push(value.next_step);
+  return lines.join("\n");
+}
+
+/** The session workspace, when the workingDirectory service can vouch for it. */
+async function resolveWorkspace(ctx, parent, signal) {
+  try {
+    const workingDirectory = ctx.get("workingDirectory");
+    if (typeof workingDirectory?.ensure === "function") return await workingDirectory.ensure(parent, signal);
+  } catch {
+    /* unavailable: let the engine fall back to process.cwd() */
+  }
+  return process.cwd();
+}
+
+/** One blocking child run: start on the configured provider, wait, hand back its text. */
+async function runChild(ctx, config, parent, signal, prompt, { workdir, model } = {}) {
+  const spec = {
+    provider: config.provider || "spawn",
+    label: "workflow-orchestrator child",
+    prompt: [{ type: "text", text: prompt }],
+    parent,
+    signal,
+    delivery: "caller",
+  };
+  if (workdir) spec.cwd = workdir;
+  const route = splitModelRoute(model);
+  if (route) spec.agentOptions = { provider: route.provider, model: route.model };
+
+  let run;
+  try {
+    run = await ctx.subagents.startActivation(spec);
+  } catch (error) {
+    if (!spec.agentOptions) throw error;
+    // The requested route is not allowed here; retry once inheriting the parent's live route.
+    ctx.logger?.warn?.(
+      `workflow-orchestrator: model route "${model}" unavailable (${error.message}); inheriting the parent route`,
+    );
+    delete spec.agentOptions;
+    run = await ctx.subagents.startActivation(spec);
+  }
+
+  try {
+    const result = await run.result;
+    const stopReason = result?.stopReason;
+    if (stopReason !== "completed") {
+      const raw = result?.error ?? stopReason;
+      const detail = typeof raw === "string" ? raw : (raw?.message ?? JSON.stringify(raw));
+      throw new Error(`workflow subagent stopped (${stopReason}): ${detail}`);
+    }
+    return outputToText(result?.output);
+  } finally {
     try {
-      return await fn();
-    } catch (error) {
-      if (attempt === maxRetries) {
-        throw error;
-      }
-      console.log(`Attempt ${attempt} failed: ${error.message}. Retrying...`);
-      await new Promise(resolve => setTimeout(resolve, delay * attempt));
+      await run.dispose();
+    } catch {
+      /* already disposed */
     }
   }
 }
 
-// Extract findings from review text with severity levels
-function extractFindings(reviewText) {
-  const findings = [];
-  const lines = reviewText.split('\n');
-  
-  let currentFinding = null;
-  
-  for (const line of lines) {
-    // Check for severity levels
-    const criticalMatch = line.match(/^(?:CRITICAL|HIGH|MEDIUM|LOW|SEVERITY:\s*)(.*)/i);
-    const issueMatch = line.match(/^(?:Issue|Bug|Problem|Finding)[:\s]+(.*)/i);
-    const itemMatch = line.match(/^\s*[-*]\s+(.*)/);
-    
-    if (criticalMatch) {
-      if (currentFinding) findings.push(currentFinding);
-      currentFinding = {
-        severity: criticalMatch[1].trim().toUpperCase(),
-        text: criticalMatch[1].trim()
-      };
-    } else if (issueMatch) {
-      if (currentFinding) findings.push(currentFinding);
-      currentFinding = {
-        severity: 'MEDIUM',
-        text: issueMatch[1].trim()
-      };
-    } else if (itemMatch && currentFinding) {
-      currentFinding.text += ' ' + itemMatch[1].trim();
-    }
-  }
-  
-  if (currentFinding) findings.push(currentFinding);
-  
-  // Fallback: if no structured findings found, split by common patterns
-  if (findings.length === 0) {
-    const potentialFindings = reviewText.split(/(?:(?:CRITICAL|HIGH|Issue|Bug|Problem|Finding)[:\s-])/i);
-    for (const finding of potentialFindings) {
-      if (finding.trim().length > 10) {
-        findings.push({
-          severity: 'MEDIUM',
-          text: finding.trim()
-        });
-      }
-    }
-  }
-  
-  return findings;
-}
+/**
+ * Build the workflow-orchestrator tool definition.
+ * @param ctx cordis context (tools, subagents, workingDirectory services).
+ * @param config validated plugin config (see src/index.js Config).
+ */
+export function defineWorkflowTool(ctx, config) {
+  const defaults = {};
+  if (config.plan_model !== undefined) defaults.plan_model = config.plan_model;
+  if (config.implement_model !== undefined) defaults.implement_model = config.implement_model;
+  if (config.auto_approve !== undefined) defaults.auto_approve = config.auto_approve;
 
-// Calculate severity score for fix cycle logic
-function calculateSeverityScore(findings) {
-  const weights = { CRITICAL: 10, HIGH: 5, MEDIUM: 2, LOW: 1 };
-  return findings.reduce((score, finding) => {
-    const weight = weights[finding.severity.toUpperCase()] || 1;
-    return score + weight;
-  }, 0);
-}
-
-registerTool("workflow-orchestrator", {
-  description: "3-model development workflow: plan (Turbo Fusion), implement (Qwen3-Coder), review (Turbo Fusion), fix (Qwen3-Coder). Handles approval gates, diff review, and iterative fixes.",
-  parameters: {
-    type: "object",
-    required: ["task"],
-    properties: {
+  return defineTool({
+    name: TOOL_NAME,
+    host: "independent",
+    description:
+      "Run a development workflow: plan, implement, review, fix and verify, each phase executed by a subagent on a selectable model. " +
+      "Both model slots default to the profile routes; pass plan_model or implement_model as provider/model to switch per call. " +
+      "A new run needs a task plus a clean git tree with at least one commit; it pauses at awaiting_approval with a plan for review. " +
+      "Call again with the run_id (and optional feedback) to approve, revise, or resume a failed run. " +
+      "The call blocks until the workflow pauses or finishes; full artifacts live under .workflow/runs/<run_id>/.",
+    parameters: {
       task: {
         type: "string",
-        description: "Detailed task description including features to implement, constraints, and acceptance criteria"
+        description:
+          "Detailed task description: features to implement, constraints, acceptance criteria. Required for a new run; omit when resuming with run_id.",
+      },
+      run_id: {
+        type: "string",
+        description:
+          "Existing run id to resume (from a previous awaiting_approval or failed result). Resumes from the recorded phase; completed tasks are not redone.",
+      },
+      feedback: {
+        type: "string",
+        description:
+          "Changes to apply to the plan when resuming an awaiting_approval run; omit to approve the plan as-is and continue to implementation.",
       },
       repo: {
         type: "string",
-        description: "Repository root directory (defaults to session workspace)"
+        description: "Repository root (defaults to the session workspace). Must be a git repository.",
+      },
+      auto_approve: {
+        type: "boolean",
+        description: "Skip the plan approval gate and go straight to implementation. Defaults to the profile setting.",
       },
       plan_model: {
         type: "string",
-        default: "deepseek/deepseek-reasoner",
-        description: "Model for planning phase (default: deepseek/deepseek-reasoner)"
+        description: "Model route provider/model for planning, review and verification (default: the profile/DEFAULTS route).",
       },
       implement_model: {
         type: "string",
-        default: "qwen/qwen3-coder",
-        description: "Model for implementation phase (default: qwen/qwen3-coder)"
+        description: "Model route provider/model for implementation and fix cycles (default: the profile/DEFAULTS route).",
       },
-      plan_first: {
-        type: "boolean",
-        default: true,
-        description: "Generate implementation plan before starting (requires human approval)"
-      },
-      review_threshold: {
-        type: "integer",
-        default: 10,
-        description: "Minimum review findings before requesting fix cycle"
+      fix_until: {
+        type: "string",
+        enum: ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+        description: "Severity floor the fix cycles must clear before verification (default: HIGH).",
       },
       max_fix_cycles: {
         type: "integer",
-        default: 3,
-        description: "Maximum iterative fix cycles before reporting"
-      }
-    }
-  }
-}, async (params) => {
-  const { task, repo, plan_model = "deepseek/deepseek-reasoner", implement_model = "qwen/qwen3-coder", plan_first = true, review_threshold = 10, max_fix_cycles = 3 } = params;
-  const workdir = repo || ".";
+        description: "Maximum fix cycles before reporting remaining findings (default: 3).",
+      },
+      review_batch_size: {
+        type: "integer",
+        description: "Changed files per review subagent batch (default: 12).",
+      },
+      fix_batch_size: {
+        type: "integer",
+        description: "Findings per fix subagent batch (default: 8).",
+      },
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: true,
+        properties: {
+          status: {
+            type: "string",
+            required: true,
+            enum: ["blocked", "awaiting_approval", "failed", "done", "done_with_issues"],
+          },
+          run_id: { type: "string" },
+          run_dir: { type: "string" },
+          phase: { type: "string" },
+          reason: { type: "string" },
+          error: { type: "string" },
+          plan_file: { type: "string" },
+          todo_file: { type: "string" },
+          report_file: { type: "string" },
+          tasks: { type: "array", items: { type: "string" } },
+          summary: { type: "object", additionalProperties: true },
+          next_step: { type: "string" },
+        },
+      },
+      render(args, value) {
+        return [{ type: "text", text: renderResult(value) }];
+      },
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const parent = exec.agent;
+      if (!parent) throw new Error("workflow-orchestrator: no calling agent available (exec.agent is undefined)");
 
-  // Phase 1: Explore and Plan (using plan_model)
-  let plan;
-  if (plan_first) {
-    try {
-      // Explore codebase and generate implementation plan
-      const explore_prompt = `Explore this codebase thoroughly. Read documentation, architecture files, conventions, and key source files. Understand the project structure, patterns, testing approach, and build system. Then create a detailed implementation plan for: ${task}. The plan should include: features to implement, file changes needed, dependencies between changes, testing strategy, and potential risks.`;
-      const explore = await withRetry(() => subagent(explore_prompt, { workdir, model: plan_model }));
-      plan = explore;
-      
-      // Present plan to user for approval
-      const approve_prompt = `Here's the implementation plan:\n\n${plan}\n\nDo you approve this plan? Reply "approved" or provide changes.`;
-      const approval_response = await withRetry(() => subagent(approve_prompt, { workdir }));
-      
-      // Check if plan was approved
-      if (!approval_response.toLowerCase().includes("approved")) {
-        return {
-          status: "aborted",
-          reason: "Plan not approved by user",
-          approval_response: approval_response
+      // Mirror the caller turn's cancellation into the child runs.
+      const controller = new AbortController();
+      const forwardAbort = () => controller.abort();
+      if (exec.signal) {
+        if (exec.signal.aborted) controller.abort();
+        else exec.signal.addEventListener("abort", forwardAbort, { once: true });
+      }
+
+      const params = Object.fromEntries(
+        ENGINE_PARAMS.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]),
+      );
+
+      try {
+        const host = {
+          cwd: await resolveWorkspace(ctx, parent, controller.signal),
+          defaults,
+          retryDelayMs: config.retry_delay_ms ?? 1000,
+          progress: (msg) => {
+            if (typeof ctx.logger?.info === "function") ctx.logger.info(msg);
+            else console.log(msg);
+          },
+          async subagent(prompt, options) {
+            return runChild(ctx, config, parent, controller.signal, prompt, options);
+          },
         };
+        return await runWorkflow(params, host);
+      } finally {
+        exec.signal?.removeEventListener("abort", forwardAbort);
       }
-    } catch (error) {
-      return {
-        status: "failed",
-        error: "Plan phase failed after retries",
-        details: error.message
-      };
-    }
-  }
-
-  // Phase 2: Implement (Qwen3-Coder subagent)
-  try {
-    const impl_prompt = `You are Qwen3-Coder implementing features for this project. Follow all existing patterns and conventions. Task: ${task}. Implementation plan:\n\n${plan || "See plan above"}.\n\nImplement all features completely. Write production-quality code with proper error handling. Add/update tests for all new code. Run the test suite and fix any failures. Build the project if applicable. Report all changes made, tests run, and any issues.`;
-    const impl = await withRetry(() => subagent(impl_prompt, { workdir, model: implement_model }));
-  } catch (error) {
-    return {
-      status: "failed",
-      error: "Implementation phase failed after retries",
-      details: error.message
-    };
-  }
-
-  // Phase 3: Review (Turbo Fusion - root agent)
-  let review;
-  let findings;
-  let severityScore;
-  try {
-    const review_prompt = `Review the git diff of changes made. Assess: correctness, adherence to project patterns, edge cases handled, test coverage, and potential bugs. Be critical and thorough. Report findings with severity levels (CRITICAL, HIGH, MEDIUM, LOW).`;
-    review = await withRetry(() => subagent(review_prompt, { workdir }));
-    
-    // Analyze review findings
-    findings = extractFindings(review);
-    severityScore = calculateSeverityScore(findings);
-  } catch (error) {
-    return {
-      status: "failed",
-      error: "Review phase failed after retries",
-      details: error.message
-    };
-  }
-
-  let fix_cycles = 0;
-  const maxSeverityScore = 50; // Maximum severity score before giving up
-
-  // Phase 4: Fix cycles (Qwen3-Coder) - severity-based, not count-based
-  while (severityScore > review_threshold && fix_cycles < max_fix_cycles) {
-    fix_cycles++;
-    const fix_prompt = `Fix the following code review issues. Focus on CRITICAL and HIGH severity items first:\n\n${findings.map(f => `[${f.severity}] ${f.text}`).join("\n")}\n\nRun all tests after fixing. Report changes made and test results.`;
-    
-    try {
-      const fix = await withRetry(() => subagent(fix_prompt, { workdir, model: implement_model }));
-      
-      // Re-review
-      const re_review = await withRetry(() => subagent("Re-review the git diff after fixes. Report remaining findings with severity levels.", { workdir }));
-      const new_findings = extractFindings(re_review);
-      const newSeverityScore = calculateSeverityScore(new_findings);
-      
-      if (newSeverityScore >= severityScore) {
-        break; // No improvement, stop iterating
-      }
-      
-      findings = new_findings;
-      severityScore = newSeverityScore;
-    } catch (error) {
-      return {
-        status: "failed",
-        error: `Fix cycle ${fix_cycles} failed`,
-        details: error.message
-      };
-    }
-  }
-
-  // Final verification
-  let verify;
-  try {
-    const verify_prompt = `Run the full test suite and build. Report pass/fail status, test coverage, and any remaining issues.`;
-    verify = await withRetry(() => subagent(verify_prompt, { workdir }));
-  } catch (error) {
-    return {
-      status: "failed",
-      error: "Verification phase failed after retries",
-      details: error.message
-    };
-  }
-
-  return {
-    plan: plan,
-    implementation: impl,
-    review: review,
-    findings: findings.length,
-    severityScore: severityScore,
-    fix_cycles: fix_cycles,
-    verification: verify,
-    status: "completed"
-  };
-});
+    },
+  });
+}

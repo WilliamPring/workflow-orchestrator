@@ -29,6 +29,8 @@ Before planning, it checks that:
 
 Then it creates `.workflow/runs/<run_id>/`, runs the planner, and returns `awaiting_approval`.
 
+Before the plan is accepted the engine checks `tasks.json`: every task must list its exact repo-relative file paths in `files`. A plan that misses them is sent back to the planner once for correction; if it still misses them, the run continues with a coarse checklist and a warning in the result. The engine renders `TODO.md` — the live checklist — from the tasks.
+
 ### 2. Approve, change, or edit the plan
 
 | Action | Call |
@@ -62,22 +64,22 @@ All optional, but you need a `task` to start or a `run_id` to continue.
 | `run_id` | – | Continue, approve or resume an existing run. |
 | `feedback` | – | With `run_id`, while awaiting approval: revise the plan. |
 | `repo` | DSH workspace | Repository folder. |
-| `plan_model` | `deepseek/deepseek-reasoner` | Model for plan, review and verify. |
-| `implement_model` | `qwen/qwen3-coder` | Model for implement and fix. |
+| `plan_model` | `radiance/qwen4-35b-a3b-iq4r` | Model for plan, review and verify. |
+| `implement_model` | `radiance/qwen4-35b-a3b-iq4r` | Model for implement and fix. |
 | `auto_approve` | `false` | `true` skips the approval stop. |
 | `fix_until` | `HIGH` | Fix cycles continue while findings at or above this level remain: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. |
 | `max_fix_cycles` | `3` | Most fix cycles per run. |
 | `review_batch_size` | `12` | Changed files per reviewer subagent. |
 | `fix_batch_size` | `8` | Findings per fixer subagent. |
 
-Defaults live in `DEFAULTS` in `src/workflow.js`. The host can override them (`host.defaults`), and call parameters override both.
+Defaults live in `DEFAULTS` in `src/workflow.js`. The host can override them (`host.defaults`), and call parameters override both. Model values are `provider/model` routes: they must match a route configured in DSH and be allowed for subagents.
 
 ## What comes back
 
 | `status` | Meaning | What to do |
 |---|---|---|
 | `blocked` | Could not start: not a git repo, no commits, dirty tree, unknown `run_id`, or neither `task` nor `run_id` given | Read `reason` and fix it |
-| `awaiting_approval` | Plan written | Read `plan_file`; approve, send feedback, or edit |
+| `awaiting_approval` | Plan written | Read `plan_file` and `todo_file`; approve, send feedback, or edit |
 | `failed` | A phase threw an error after retries (2 retries, with backoff) | Fix the cause, call again with `run_id` |
 | `done` | Finished: review parsed, no blocking findings, tests did not fail and were found, build did not fail | Read `git diff`, commit |
 | `done_with_issues` | Finished, but something is left | Read `report_file` and the latest file in `reviews/` |
@@ -98,6 +100,7 @@ Example of a finished result:
     "verify": { "tests": "pass", "build": "pass", "lint": "none", "failures": [] }
   },
   "report_file": ".workflow/runs/.../report.md",
+  "todo_file": ".workflow/runs/.../TODO.md",
   "next_step": "See .../report.md and the latest file in .../reviews/ for what is left."
 }
 ```
@@ -118,6 +121,7 @@ The review/fix loop stops when any of these is true (`review_stop_reason`):
   task.md               your task
   plan.md               the plan (editable before approval)
   tasks.json            ordered tasks (editable before approval)
+  TODO.md               live checklist rendered from tasks.json (ticked as tasks complete)
   notes/T<n>.md         what each implement task did, for later tasks and the reviewer
   notes/fixes.md        per finding: fixed or not, and why
   reviews/cycle-<n>.json            merged findings of review cycle n
@@ -130,7 +134,7 @@ The review/fix loop stops when any of these is true (`review_stop_reason`):
 
 | Phase | Model | Subagents |
 |---|---|---|
-| plan | `plan_model` | 1 (plus 1 per feedback round) |
+| plan | `plan_model` | 1 (plus 1 per feedback round or plan correction) |
 | implement | `implement_model` | 1 per task, each with a fresh context |
 | review | `plan_model` | 1 per `review_batch_size` changed files, per cycle |
 | fix | `implement_model` | 1 per `fix_batch_size` findings, per cycle |

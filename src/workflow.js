@@ -11,12 +11,12 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { atOrAbove, countBySeverity, parseFindings, renumber, score } from "./findings.js";
-import { createRun, excludeFromGit, loadRun, readIfExists, readTasks, saveState, WORKFLOW_DIR } from "./run-state.js";
+import { createRun, excludeFromGit, loadRun, readIfExists, readTasks, renderTodo, saveState, WORKFLOW_DIR } from "./run-state.js";
 import * as prompts from "./prompts.js";
 
 export const DEFAULTS = {
-  plan_model: "deepseek/deepseek-reasoner", // planning, review, verification
-  implement_model: "qwen/qwen3-coder", // implementation and fixes
+  plan_model: "radiance/qwen4-35b-a3b-iq4r", // planning, review, verification
+  implement_model: "radiance/qwen4-35b-a3b-iq4r", // implementation and fixes
   auto_approve: false, // false: stop after planning so a human can approve
   fix_until: "HIGH", // fix cycles continue while findings at or above this remain
   max_fix_cycles: 3,
@@ -93,6 +93,7 @@ export async function runWorkflow(params, host) {
   }
 
   const { paths, state } = run;
+  if (state.tasks.length) renderTodo(paths, state); // keeps TODO.md in sync when resuming
   const models = {
     plan: params?.plan_model ?? state.models?.plan ?? opts.plan_model,
     implement: params?.implement_model ?? state.models?.implement ?? opts.implement_model,
@@ -113,13 +114,27 @@ export async function runWorkflow(params, host) {
     const replan = opts.feedback && state.phase === "awaiting_approval";
     if (state.phase === "plan" || replan) {
       progress(replan ? "revising plan with your feedback" : "planning");
-      await call(
-        prompts.planPrompt({ paths, feedback: replan ? opts.feedback : null, previousPlanExists: fs.existsSync(paths.plan) }),
-        models.plan,
-        "plan",
-      );
-      if (!readIfExists(paths.plan).trim()) throw new Error(`planner did not write ${paths.plan}`);
-      state.tasks = readTasks(paths);
+      let correction = null;
+      for (let attempt = 1; ; attempt++) {
+        await call(
+          prompts.planPrompt({ paths, feedback: replan ? opts.feedback : null, correction, previousPlanExists: fs.existsSync(paths.plan) }),
+          models.plan,
+          "plan",
+        );
+        if (!readIfExists(paths.plan).trim()) throw new Error(`planner did not write ${paths.plan}`);
+        const tasks = readTasks(paths);
+        const missing = tasks.filter((t) => !t.files.length);
+        if (!missing.length || attempt >= 2) {
+          if (missing.length) {
+            state.warnings = [...new Set([...(state.warnings ?? []), `planner gave no exact file paths for ${missing.map((t) => t.id).join(", ")}; continuing with a coarse checklist`])];
+          }
+          state.tasks = tasks;
+          break;
+        }
+        correction = `tasks.json is invalid: ${missing.map((t) => t.id).join(", ")} have no "files" array. Every task must list its exact repo-relative file paths in "files". Rewrite both files now.`;
+        progress(`plan rejected: ${missing.map((t) => t.id).join(", ")} lack exact file paths; asking the planner to fix them`);
+      }
+      renderTodo(paths, state);
       state.phase = "awaiting_approval";
       note(replan ? "plan revised" : "plan written");
       save();
@@ -132,6 +147,7 @@ export async function runWorkflow(params, host) {
       note(opts.auto_approve && !opts.run_id ? "plan auto-approved" : "plan approved");
       // The user may have edited tasks.json by hand while reviewing.
       state.tasks = readTasks(paths);
+      renderTodo(paths, state);
       save();
     }
 
@@ -145,6 +161,7 @@ export async function runWorkflow(params, host) {
         save();
         await call((attempt) => prompts.implementPrompt({ paths, task, attempt }), models.implement, task.id);
         task.status = "done";
+        renderTodo(paths, state);
         save();
       }
       state.phase = "review";
@@ -273,8 +290,9 @@ function result(repo, paths, state) {
       status: "awaiting_approval",
       ...base,
       plan_file: path.join(rel, "plan.md"),
+      todo_file: path.join(rel, "TODO.md"),
       tasks: state.tasks.map((t) => `${t.id}: ${t.title}`),
-      next_step: `Read ${path.join(rel, "plan.md")} (you may edit it or tasks.json directly). To approve, call again with run_id "${state.id}". To change it, call with run_id and feedback.`,
+      next_step: `Read ${path.join(rel, "plan.md")} (you may edit it or tasks.json directly; ${path.join(rel, "TODO.md")} is the rendered checklist). To approve, call again with run_id "${state.id}". To change it, call with run_id and feedback.`,
     };
   }
 
@@ -295,6 +313,7 @@ function result(repo, paths, state) {
     ...base,
     summary,
     report_file: path.join(rel, "report.md"),
+    todo_file: path.join(rel, "TODO.md"),
     next_step: ok
       ? "Review the diff (git diff) and commit when happy."
       : `See ${path.join(rel, "report.md")} and the latest file in ${path.join(rel, "reviews")}/ for what is left.`,

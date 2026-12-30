@@ -38,7 +38,7 @@ function fakeHost(script = {}) {
         const plan = prompt.match(/1\. (\S+): the plan/)[1];
         const tasks = prompt.match(/2\. (\S+): JSON/)[1];
         fs.writeFileSync(plan, `# Plan\n${/asked for changes/.test(prompt) ? "revised" : "v1"}\n`);
-        fs.writeFileSync(tasks, JSON.stringify(script.tasks ?? [{ id: "T1", title: "add a" }, { id: "T2", title: "add b" }]));
+        fs.writeFileSync(tasks, JSON.stringify(script.tasks ?? [{ id: "T1", title: "add a", files: ["src/T1.js"] }, { id: "T2", title: "add b", files: ["src/T2.js"] }]));
       } else if (kind === "implement") {
         const id = prompt.match(/Your task: (\S+)/)[1];
         fs.mkdirSync(path.join(opts.workdir, "src"), { recursive: true });
@@ -72,7 +72,7 @@ test("stops for approval after planning; the plan is NOT in the return value", a
   assert.equal(r.status, "awaiting_approval");
   assert.deepEqual(r.tasks, ["T1: add a", "T2: add b"]);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].model, "deepseek/deepseek-reasoner");
+  assert.equal(calls[0].model, "radiance/qwen4-35b-a3b-iq4r");
   assert.ok(!JSON.stringify(r).includes("# Plan"));
   // .workflow/ must not show up as a change in the user's repo
   assert.equal(git(repo, "status", "--porcelain"), "");
@@ -87,7 +87,7 @@ test("approve -> one fresh subagent per task -> review -> fix -> clean -> verify
 
   assert.equal(r.status, "done", JSON.stringify(r));
   assert.deepEqual(calls.map((c) => c.kind), ["plan", "implement", "implement", "review", "fix", "review", "verify"]);
-  assert.ok(calls.filter((c) => c.kind === "implement").every((c) => c.model === "qwen/qwen3-coder"));
+  assert.ok(calls.filter((c) => c.kind === "implement").every((c) => c.model === "radiance/qwen4-35b-a3b-iq4r"));
   assert.equal(r.summary.fix_cycles, 1);
   assert.equal(r.summary.tasks_done, "2/2");
   // prompts carry file paths, not the plan text
@@ -155,10 +155,36 @@ test("failing tests mean done_with_issues", async () => {
 });
 
 test("large diffs are reviewed in batches", async () => {
-  const tasks = Array.from({ length: 5 }, (_, i) => ({ id: `T${i + 1}`, title: `t${i}` }));
+  const tasks = Array.from({ length: 5 }, (_, i) => ({ id: `T${i + 1}`, title: `t${i}`, files: [`src/t${i}.js`] }));
   const { host, calls } = fakeHost({ tasks });
   await runWorkflow({ task: "t", repo, auto_approve: true, review_batch_size: 2 }, host);
   const reviews = calls.filter((c) => c.kind === "review");
   assert.equal(reviews.length, 3);
   assert.match(reviews[0].prompt, /batch 1 of 3/);
+});
+
+test("TODO.md is a live checklist with exact file paths, ticked as tasks complete", async () => {
+  const { host } = fakeHost();
+  const first = await runWorkflow({ task: "add things", repo }, host);
+  const todo = path.join(repo, first.run_dir, "TODO.md");
+  assert.ok(fs.existsSync(todo));
+  const before = fs.readFileSync(todo, "utf8");
+  assert.match(before, /- \[ \] T1: add a — files: src\/T1\.js/);
+  assert.match(before, /- \[ \] T2: add b — files: src\/T2\.js/);
+  const r = await runWorkflow({ run_id: first.run_id, repo }, host);
+  assert.equal(r.status, "done");
+  const after = fs.readFileSync(todo, "utf8");
+  assert.match(after, /- \[x\] T1/);
+  assert.match(after, /- \[x\] T2/);
+});
+
+test("tasks without exact file paths get one correction, then a coarse checklist and a warning", async () => {
+  const { host, calls } = fakeHost({ tasks: [{ id: "T1", title: "do it" }] });
+  const r = await runWorkflow({ task: "t", repo, auto_approve: true }, host);
+  const plans = calls.filter((c) => c.kind === "plan");
+  assert.equal(plans.length, 2);
+  assert.match(plans[1].prompt, /rejected/);
+  assert.match(plans[1].prompt, /"files"/);
+  assert.equal(r.summary.tasks_done, "1/1");
+  assert.ok(r.summary.warnings.some((w) => /file paths/.test(w)));
 });

@@ -14,11 +14,11 @@ Context budget rules (you have a limited context window; running out loses your 
 
 const SHORT_REPLY = (words) => `Your final reply must be at most ${words} words. Put detail in the files named above, not in the reply.`;
 
-export function planPrompt({ paths, feedback, previousPlanExists }) {
+export function planPrompt({ paths, feedback, correction, previousPlanExists }) {
   return `You are planning a code change. Do not change any source files.
 
 Task: read ${paths.task}
-${feedback ? `\nThe user reviewed the previous plan (${paths.plan}) and asked for changes:\n${feedback}\nRevise the plan accordingly.\n` : ""}${!feedback && previousPlanExists ? `\nA previous plan exists at ${paths.plan}; replace it.\n` : ""}
+${feedback ? `\nThe user reviewed the previous plan (${paths.plan}) and asked for changes:\n${feedback}\nRevise the plan accordingly.\n` : ""}${correction ? `\nYour previous output was rejected: ${correction}\n` : ""}${!feedback && previousPlanExists ? `\nA previous plan exists at ${paths.plan}; replace it.\n` : ""}
 Explore only as much of the codebase as the task needs: start with the README / docs and the directories the task touches, find the conventions, the test command and the build command. Stop exploring once you can plan.
 
 Write two files:
@@ -38,7 +38,7 @@ export function implementPrompt({ paths, task, attempt }) {
 Overall goal: ${paths.task}
 Plan: ${paths.plan} (read the sections relevant to your task)
 Task list: ${paths.tasks}
-Your task: ${task.id} "${task.title}". Do only this task.
+Your task: ${task.id} "${task.title}". Do only this task.${task.files?.length ? ` Files it touches: ${task.files.join(", ")}.` : ""}
 Notes from earlier tasks (read if relevant): ${paths.notes}/
 ${attempt > 1 ? `\nThis is retry ${attempt}: an earlier attempt failed part way. Check \`git status\` and \`git diff\` first and continue from what is already there rather than starting over.\n` : ""}
 Follow the project's existing patterns. Add or update tests for what you change and run the relevant tests. Do not commit.

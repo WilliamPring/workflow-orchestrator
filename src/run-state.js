@@ -36,6 +36,7 @@ export function runPaths(dir) {
     task: path.join(dir, "task.md"),
     plan: path.join(dir, "plan.md"),
     tasks: path.join(dir, "tasks.json"),
+    todo: path.join(dir, "TODO.md"),
     notes: path.join(dir, "notes"),
     reviews: path.join(dir, "reviews"),
     verify: path.join(dir, "verify.json"),
@@ -96,11 +97,26 @@ export function readTasks(paths) {
       return list.map((t, i) => ({
         id: String(t.id ?? `T${i + 1}`),
         title: String(t.title ?? t.summary ?? `Task ${i + 1}`),
+        files: Array.isArray(t.files) ? t.files.map(String) : [],
+        done_when: t.done_when == null ? "" : String(t.done_when),
         status: "pending",
       }));
     }
   } catch {
     /* fall through */
   }
-  return [{ id: "T1", title: "Implement the whole plan", status: "pending" }];
+  return [{ id: "T1", title: "Implement the whole plan", files: [], done_when: "", status: "pending" }];
+}
+
+/** Render the live TODO.md checklist from the run's tasks: one line per task, exact file paths. */
+export function renderTodo(paths, state) {
+  const lines = [`# TODO — run ${state.id}`, ""];
+  if (!state.tasks.length) lines.push("(no tasks yet — the planner has not run)");
+  for (const t of state.tasks) {
+    const box = t.status === "done" ? "x" : " ";
+    const files = t.files?.length ? ` — files: ${t.files.join(", ")}` : "";
+    const done = t.done_when ? ` — done when: ${t.done_when}` : "";
+    lines.push(`- [${box}] ${t.id}: ${t.title}${files}${done}`);
+  }
+  fs.writeFileSync(paths.todo, `${lines.join("\n")}\n`);
 }
